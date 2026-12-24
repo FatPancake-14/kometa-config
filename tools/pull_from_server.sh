@@ -11,6 +11,7 @@ HOST="${KOMETA_HOST:?set KOMETA_HOST, e.g. ubuntu@my-server}"
 KEY="${KOMETA_KEY:-$HOME/.ssh/id_ed25519}"
 REMOTE_ROOT="${KOMETA_REMOTE_ROOT:-PMM}"      # ~/PMM/<server>/main on the host
 SERVERS="${KOMETA_SERVERS:-HV Ely}"
+MIRRORS="${KOMETA_MIRRORS:-APLUS UDI}"        # servers that use HV's collection files: only their config.yml is their own
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 for s in $SERVERS; do
@@ -19,4 +20,10 @@ for s in $SERVERS; do
   rsync -a --delete --include='*.yml' --exclude='*' -e "ssh -i $KEY" "$HOST:$REMOTE_ROOT/$s/main/" "$dest/"
   python3 "$DIR/tools/sanitize.py" "$dest"/*.yml
 done
-echo "Pulled and sanitised: $SERVERS. Review with: git -C \"$DIR\" diff"
+for s in $MIRRORS; do
+  dest="$DIR/servers/$s"
+  mkdir -p "$dest"
+  rsync -a -e "ssh -i $KEY" "$HOST:$REMOTE_ROOT/$s/main/config.yml" "$dest/config.yml"
+  python3 "$DIR/tools/sanitize.py" "$dest/config.yml"
+done
+echo "Pulled and sanitised: $SERVERS $MIRRORS. Review with: git -C \"$DIR\" diff"

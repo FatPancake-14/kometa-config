@@ -1,6 +1,6 @@
 # kometa-config
 
-My [Kometa](https://kometa.wiki) setup for two Plex servers: a main one (**HV**) and a backup that mirrors it (**Ely**). Shared so others can borrow ideas or whole files. Every secret is a `<<placeholder>>`; see [Using these files](#using-these-files).
+My [Kometa](https://kometa.wiki) setup for my Plex servers: a main one (**HV**), a backup that mirrors it (**Ely**), and two more (**A+** and **UDI**) that get HV's collections without the overlays. Shared so others can borrow ideas or whole files. Every secret is a `<<placeholder>>`; see [Using these files](#using-these-files).
 
 ![Posters with the 4K label and score ring](docs/posters.jpg)
 
@@ -157,6 +157,14 @@ Two gotchas found along the way:
 - **No commas in a `smart_label` collection's name.** The label is created fine, but Kometa splits the name on the comma when it builds the smart filter, so the collection comes out empty. Plex also splits on commas when removing a tag, so cleaning up means rewriting each item's label list.
 - **A list of values under `all:` means every value at once.** Use `any:` for "rated U *or* G *or* TV-Y".
 
+## More servers with the same rows: A+ and UDI
+
+A+ and UDI are two separate Plex servers reading the same storage, so their libraries are identical (`Movies`, `Movies-4K`, `Movies-4KDV`, `Movies-NotRated`, `Movies-Foreign`, `Movies-Spanish`, `Movies-Anime`, `TV`, `TV-4K`, `TV-Foreign`, `TV-Spanish`, `TV-Anime`). They get HV's rows and posters, but no overlays. Movies-Spanish has no score rows: only one or two of its films qualified for each.
+
+- **One config per server, shared collection files.** [`servers/APLUS/config.yml`](servers/APLUS/config.yml) and [`servers/UDI/config.yml`](servers/UDI/config.yml) say which library gets which rows (the same choices as the matching HV library). The collection files, posters and that night's UK chart files are copied from HV's folder before every run, so a change to HV's rows reaches all three servers the next night.
+- **Nightly run** (05:00, after HV): [`tools/run_server.sh`](tools/run_server.sh) `NAME` copies HV's files, runs `sync_scores.py` (scores and today's score-row picks; `--state NAME` gives each server its own pool sizes, since they share library names like `Movies`), runs Kometa, then `sort_hubs.py --hide-plex-rows`.
+- **Only the Kometa rows show.** `--hide-plex-rows` takes Plex's own rows (Recently Added, Top Movies in (Genre), Seasonal Movies, and so on) off the Recommended tab, Home and shared users' Home in every library that has Kometa rows, as on HV. Libraries without Kometa rows (Sports) keep Plex's rows.
+
 ## Companion tool
 
 [plex-poster-fix](https://github.com/FatPancake-14/plex-poster-fix) runs after Kometa each morning. It repairs posters left broken or blank by failed overlays, matches unmatched items, and gives a show Plex's current main poster when a new season starts (Kometa otherwise keeps redrawing on the poster it first saved), so overlays get redrawn on the new season's art.
@@ -165,7 +173,7 @@ Two gotchas found along the way:
 
 - **Secrets** are `<<placeholders>>`. Kometa fills them from `KOMETA_*` environment variables or a `.env` file next to `config.yml`; see [`servers/.env.example`](servers/.env.example). For example `token: <<plex_token>>` comes from `KOMETA_PLEX_TOKEN`.
 - **Overlays:** `pip install pillow`, run `python3 tools/build_overlays.py`, then copy `overlays/images/` to `config/overlay-images/` and `overlays/score_ring_4k.yml` to `config/` on your Kometa server. Change sizes, colours, bands or the vote threshold at the top of the script.
-- **Scores:** `pip install pyyaml`, copy [`tools/sync_scores.py`](tools/sync_scores.py) to your server and run it with your `config.yml` and library names (add `--dry` to see what it would change). [`servers/HV/run_scores.sh`](servers/HV/run_scores.sh) is my nightly wrapper (it also runs `uk_charts.py`). The overlays need these scores in place before Kometa runs.
+- **Scores:** `pip install pyyaml`, copy [`tools/sync_scores.py`](tools/sync_scores.py) to your server and run it with your `config.yml` and library names (add `--dry` to see what it would change). [`servers/HV/run_scores.sh`](servers/HV/run_scores.sh) is HV's nightly wrapper (it also runs `uk_charts.py`); [`tools/run_server.sh`](tools/run_server.sh) does the whole night for A+ and UDI. The overlays need these scores in place before Kometa runs.
 - **Font:** [Figtree](https://github.com/erikdkennedy/figtree) (SIL Open Font License, in [`fonts/`](fonts)), weight-matched to Avenir Next Bold.
 - **Keeping this repo current:** `tools/pull_from_server.sh` copies each server's live YAML files into `servers/<name>/` and runs [`tools/sanitize.py`](tools/sanitize.py), which replaces secrets with placeholders and refuses to pass anything that still looks like a key, token or IP address.
 

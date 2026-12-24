@@ -5,7 +5,11 @@ Watching where its built-in rows are, so that pushes Continue Watching to the bo
 tab. This sorts the collection rows the same way (by collection sort title) but places them after Plex's
 built-in rows, which keeps Continue Watching at the top. Run nightly after Kometa (instead of auto_sort_hubs).
 
-usage: python3 sort_hubs.py /path/to/config.yml [--dry] [Library ...]   (default: every library)
+--hide-plex-rows also takes Plex's own rows (Recently Added, Top Movies in (Genre), Seasonal Movies...) off the
+Recommended tab, Home and shared users' Home, in every library that has Kometa rows, so only the Kometa rows show
+(how HV is set up). Libraries without Kometa rows keep Plex's rows.
+
+usage: python3 sort_hubs.py /path/to/config.yml [--dry] [--hide-plex-rows] [Library ...]   (default: every library)
 """
 import json
 import sys
@@ -14,10 +18,11 @@ import urllib.request
 
 import yaml
 
-args = [a for a in sys.argv[1:] if a != "--dry"]
+args = [a for a in sys.argv[1:] if a not in ("--dry", "--hide-plex-rows")]
 if not args:
     sys.exit(__doc__)
 DRY = "--dry" in sys.argv
+HIDE = "--hide-plex-rows" in sys.argv
 cfg = yaml.safe_load(open(args[0]))
 ONLY = args[1:]
 U, T = cfg["plex"]["url"].rstrip("/"), cfg["plex"]["token"]
@@ -41,6 +46,13 @@ for d in plex("/library/sections")["MediaContainer"]["Directory"]:
     builtin = [h for h in hubs if not h.get("identifier", "").startswith("custom.collection.")]
     if not custom:
         continue
+    if HIDE:
+        showing = [h for h in builtin if h.get("promotedToRecommended") or h.get("promotedToOwnHome") or h.get("promotedToSharedHome")]
+        if showing:
+            print(f"{d['title']}: {'would hide' if DRY else 'hiding'} Plex's own rows: " + ", ".join(h["title"] for h in showing))
+        for h in showing if not DRY else []:
+            q = "promotedToRecommended=0&promotedToOwnHome=0&promotedToSharedHome=0"
+            plex(f"/hubs/sections/{k}/manage/{urllib.parse.quote(h['identifier'])}?{q}", "PUT")
     want = builtin + sorted(custom, key=lambda h: (sorts.get(h["identifier"].split(".")[-1]) or h["title"], h["title"]))
     if [h["identifier"] for h in want] == [h["identifier"] for h in hubs]:
         print(f"{d['title']}: already in order")

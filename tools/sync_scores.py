@@ -30,6 +30,9 @@ extra requests. Filmed stage shows, concert films and stand-up specials are left
 and so are reality, talk, news and game shows. Documentaries only appear in their own row.
 
 usage: python3 sync_scores.py /path/to/config.yml "<Library>" ["<Library>" ...] [--dry] [--max-remove 2] [--rows-reset]
+                              [--state NAME]
+--state NAME keeps this server's row pool sizes in state/rows-NAME.json (default state/rows.json, used by HV).
+Each Plex server needs its own: they share library names like "Movies", and the guard compares pool sizes.
 Reads the plex url/token and the mdblist and tmdb apikeys from that config.yml.
 """
 import datetime
@@ -51,6 +54,9 @@ ROWS_RESET = "--rows-reset" in sys.argv  # allow a row's pool to shrink a lot in
 MAX_REMOVE_PCT = float(sys.argv[sys.argv.index("--max-remove") + 1]) if "--max-remove" in sys.argv else 2.0
 if "--max-remove" in sys.argv:
     args.remove(sys.argv[sys.argv.index("--max-remove") + 1])
+STATE_NAME = sys.argv[sys.argv.index("--state") + 1] if "--state" in sys.argv else None
+if STATE_NAME:
+    args.remove(STATE_NAME)
 cfg = yaml.safe_load(open(args[0]))
 LIBRARIES = args[1:]
 U, T = cfg["plex"]["url"].rstrip("/"), cfg["plex"]["token"]
@@ -208,7 +214,8 @@ ROW_MIN_YEAR = 1980         # the user's preference: no films older than this in
 TV_FIRST_AIRED = "2000-01-01"  # and no shows first aired before this
 ROW_SIZE = 50        # today's selection per row: random from everything that qualifies, fixed for the day
 OLD_LABELS = ["Rated 80+ · Not Seen Yet", "Rated 80+, Not Seen Yet", "Rated 80+"]  # earlier row names; removed wherever found
-STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "rows.json")  # pool sizes, for the guard
+STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state",  # pool sizes, for the guard; one file per server
+                     f"rows-{STATE_NAME}.json" if STATE_NAME else "rows.json")
 # TMDb tags for things that aren't films: filmed theater, filmed play, musical proshot, concert film, stand-up comedy
 NOT_FILMS_KEYWORDS = "246884|229756|334841|156205|9716"
 not_films = set()
