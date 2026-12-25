@@ -1,9 +1,12 @@
-"""Compare Plex servers that share a library (same items, same IDs): responsiveness, posters, search,
-download speed and transcoding (1080p sources only, never 4K). Every test alternates between the servers, so time of day and caching
-don't favour either one. Uses curl (tokens go to curl on stdin, never on the command line).
+"""Compare Plex servers: responsiveness, posters, search, download speed and transcoding (1080p sources only,
+never 4K). Every test alternates between the servers, so time of day and caching don't favour any one.
+Servers in the same POOL share a library (same items, same IDs) and are tested on exactly the same films;
+other servers get their own random sample of the same size. Uses curl (tokens go to curl on stdin, never
+on the command line).
 
 usage: python3 plex_bench.py CREDS [--mb 100] [--downloads 6] [--no-transcode] [--out results.json]
-CREDS: a file with one line per server:  NAME|URL|TOKEN
+CREDS: one line per server:  NAME|URL|TOKEN[|FILM_LIBRARY|4K_FILM_LIBRARY|POOL]
+       (defaults: Movies, Movies-4K, and a pool of its own)
 """
 import json
 import os
@@ -30,9 +33,12 @@ N_DL = opt("--downloads", 6)
 OUT = opt("--out", "")
 TRANSCODE = "--no-transcode" not in args
 SERVERS = []
-for line in open(args[0]).read().split():
-    n, u, t = line.split("|")
-    SERVERS.append({"name": n, "url": u.rstrip("/"), "token": t})
+for line in open(args[0]).read().splitlines():
+    if not line.strip():
+        continue
+    f = line.strip().split("|") + [""] * 3
+    SERVERS.append({"name": f[0], "url": f[1].rstrip("/"), "token": f[2], "lib": f[3] or "Movies",
+                    "lib4k": f[4] or "Movies-4K", "pool": f[5] or f[0]})
 RESULTS = {s["name"]: {} for s in SERVERS}
 CLIENT = f"plex-bench-{uuid.uuid4().hex[:8]}"
 
@@ -98,23 +104,28 @@ def ok(j):
 
 print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} plex_bench from {os.uname().nodename}: " + ", ".join(s["name"] for s in SERVERS), flush=True)
 
-# ---- Pick test items (same ratingKeys on every server) -----------------------------------------------------
-ref = SERVERS[0]
-secs = {d["title"]: d["key"] for d in get(ref, "/library/sections")["Directory"]}
-MOV = secs.get("Movies") or list(secs.values())[0]
-M4K = secs.get("Movies-4K", MOV)
+# ---- Pick test items: per pool (servers in a pool share ratingKeys) ------------------------------------------
 random.seed(int(time.time()))
-total = get(ref, f"/library/sections/{MOV}/all?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=0")["totalSize"]
-items = []
-for start in random.sample(range(0, total - 50), 6):
-    items += get(ref, f"/library/sections/{MOV}/all?type=1&X-Plex-Container-Start={start}&X-Plex-Container-Size=50").get("Metadata", [])
-items = [i for i in items if i.get("thumb")]
-random.shuffle(items)
-META = items[:24]
-POSTERS = items[24:48]
-total4k = get(ref, f"/library/sections/{M4K}/all?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=0")["totalSize"]
-big = get(ref, f"/library/sections/{M4K}/all?type=1&X-Plex-Container-Start={random.randint(0, max(0, total4k - 40))}&X-Plex-Container-Size=40").get("Metadata", [])
-hd = items[48:90]
+for s in SERVERS:
+    secs = {d["title"]: d["key"] for d in get(s, "/library/sections")["Directory"]}
+    if s["lib"] not in secs or s["lib4k"] not in secs:
+        sys.exit(f"{s['name']}: no library called {s['lib']!r} or {s['lib4k']!r} (has: {', '.join(secs)})")
+    s["mov"], s["m4k"] = secs[s["lib"]], secs[s["lib4k"]]
+    s["total"] = get(s, f"/library/sections/{s['mov']}/all?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=0")["totalSize"]
+
+POOLS = {}
+for s in SERVERS:
+    if s["pool"] in POOLS:
+        continue
+    items = []
+    for start in random.sample(range(0, s["total"] - 50), 6):
+        items += get(s, f"/library/sections/{s['mov']}/all?type=1&X-Plex-Container-Start={start}&X-Plex-Container-Size=50").get("Metadata", [])
+    items = [i for i in items if i.get("thumb")]
+    random.shuffle(items)
+    total4k = get(s, f"/library/sections/{s['m4k']}/all?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=0")["totalSize"]
+    big = get(s, f"/library/sections/{s['m4k']}/all?type=1&X-Plex-Container-Start={random.randint(0, max(0, total4k - 40))}"
+                 f"&X-Plex-Container-Size=40").get("Metadata", [])
+    POOLS[s["pool"]] = {"ref": s, "meta": items[:24], "posters": items[24:48], "hd": items[48:90], "big": big}
 
 
 def part_of(srv, rk):
@@ -127,13 +138,19 @@ def part_of(srv, rk):
             "res": media[0].get("videoResolution"), "codec": media[0].get("videoCodec"), "bitrate": media[0].get("bitrate")}
 
 
-DL = []  # (ratingKey, label)
-for rk in [i["ratingKey"] for i in big[:N_DL // 2 + 4]] + [i["ratingKey"] for i in hd[:N_DL // 2 + 4]]:
-    p = part_of(ref, rk)
-    if p and p["size"] > (MB + 50) * 2**20:
-        DL.append((rk, p))
-DL = DL[:N_DL]
-print(f"  test items: {len(META)} detail pages, {len(POSTERS)} posters, {len(DL)} files for download tests", flush=True)
+for name, pool in POOLS.items():
+    dl = []  # half 4K files, half HD (downloads only; nothing here is transcoded)
+    for group in (pool["big"], pool["hd"]):
+        got = 0
+        for i in group:
+            p = part_of(pool["ref"], i["ratingKey"])
+            if p and p["size"] > (MB + 50) * 2**20:
+                dl.append((i["ratingKey"], p))
+                got += 1
+            if got == N_DL // 2:
+                break
+    pool["dl"] = dl
+    print(f"  {name}: {len(pool['meta'])} detail pages, {len(pool['posters'])} posters, {len(dl)} files for download tests", flush=True)
 
 SEARCHES = ["star", "the office", "batman", "love", "christmas", "dune", "breaking bad", "harry potter",
             "amelie", "fast and furious", "doctor who", "xqzv"]
@@ -162,18 +179,20 @@ alternate(t_ping_warm, reps=2)
 
 # ---- 2. Screens: Home, Recommended, browse (first page and deep), collections --------------------------------
 print("2/7 screens", flush=True)
-SCREENS = {
-    "home_screen_ms": "/hubs?count=12",
-    "recommended_tab_ms": f"/hubs/sections/{MOV}?count=12",
-    "browse_first_page_ms": f"/library/sections/{MOV}/all?type=1&sort=titleSort&X-Plex-Container-Start=0&X-Plex-Container-Size=60",
-    "browse_deep_page_ms": f"/library/sections/{MOV}/all?type=1&sort=titleSort&X-Plex-Container-Start={total // 2}&X-Plex-Container-Size=60",
-    "browse_recently_added_ms": f"/library/sections/{MOV}/all?type=1&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=60",
-    "library_list_ms": "/library/sections",
-}
+def screens(s):
+    m, total = s["mov"], s["total"]
+    return {
+        "home_screen_ms": "/hubs?count=12",
+        "recommended_tab_ms": f"/hubs/sections/{m}?count=12",
+        "browse_first_page_ms": f"/library/sections/{m}/all?type=1&sort=titleSort&X-Plex-Container-Start=0&X-Plex-Container-Size=60",
+        "browse_deep_page_ms": f"/library/sections/{m}/all?type=1&sort=titleSort&X-Plex-Container-Start={total // 2}&X-Plex-Container-Size=60",
+        "browse_recently_added_ms": f"/library/sections/{m}/all?type=1&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=60",
+        "library_list_ms": "/library/sections",
+    }
 
 
 def t_screens(s):
-    for test, path in SCREENS.items():
+    for test, path in screens(s).items():
         (j, _b), = timed(s, [path])
         if ok(j):
             record(test, s, [ms(j)])
@@ -186,7 +205,7 @@ print("3/7 detail pages", flush=True)
 
 
 def t_meta(s):
-    paths = [f"/library/metadata/{i['ratingKey']}?includeExtras=1&includeRelated=1&includeOnDeck=1&includeChapters=1" for i in META]
+    paths = [f"/library/metadata/{i['ratingKey']}?includeExtras=1&includeRelated=1&includeOnDeck=1&includeChapters=1" for i in POOLS[s["pool"]]["meta"]]
     record("detail_page_first_open_ms", s, [ms(j) for j, _ in timed(s, paths) if ok(j)])
     record("detail_page_reopen_ms", s, [ms(j) for j, _ in timed(s, paths) if ok(j)])
 
@@ -199,7 +218,7 @@ print("4/7 posters", flush=True)
 
 def t_posters(s):
     paths = ["/photo/:/transcode?" + urllib.parse.urlencode({"width": 320, "height": 480, "minSize": 1, "upscale": 1, "url": i["thumb"]})
-             for i in POSTERS]
+             for i in POOLS[s["pool"]]["posters"]]
     record("poster_first_load_ms", s, [ms(j) for j, _ in timed(s, paths) if ok(j)])
     record("poster_cached_ms", s, [ms(j) for j, _ in timed(s, paths) if ok(j)])
 
@@ -219,10 +238,10 @@ def t_search(s):
 alternate(t_search)
 
 # ---- 6. Downloads: MB-sized ranges at random points in large files (fresh spot for every server/sample) --------
-print(f"6/7 downloads ({len(DL)} files x {MB} MB each per server)", flush=True)
+print(f"6/7 downloads (up to {N_DL} files x {MB} MB each per server)", flush=True)
 parts = {s["name"]: {} for s in SERVERS}
 for s in SERVERS:
-    for rk, _ in DL:
+    for rk, _ in POOLS[s["pool"]]["dl"]:
         parts[s["name"]][rk] = part_of(s, rk)
 
 
@@ -242,21 +261,25 @@ def t_dl_file(rk, p):
     return run
 
 
-for n, (rk, p) in enumerate(DL):
-    for s in (SERVERS if n % 2 == 0 else SERVERS[::-1]):  # alternate which server reads each file first
-        t_dl_file(rk, p)(s)
+for n in range(N_DL):
+    order = SERVERS if n % 2 == 0 else SERVERS[::-1]
+    for s in order[n % len(order):] + order[:n % len(order)]:  # rotate which server goes first
+        dl = POOLS[s["pool"]]["dl"]
+        if n < len(dl):
+            t_dl_file(*dl[n])(s)
 
 # ---- 7. Transcode: a 1080p film down to 720p (what a phone or a slow connection asks for) ---------------------
 # Never 4K: transcoding 4K isn't allowed on these servers, so only 1080p sources are used, checked on each server.
 if TRANSCODE:
     print("7/7 transcode (1080p -> 720p)", flush=True)
-    srcs = []
-    for i in hd:
-        p = part_of(ref, i["ratingKey"])
-        if p and str(p["res"]) == "1080" and p["duration"] > 20 * 60000:
-            srcs.append((i["ratingKey"], p))
-        if len(srcs) == 2:
-            break
+    for pool in POOLS.values():
+        pool["srcs"] = []
+        for i in pool["hd"]:
+            p = part_of(pool["ref"], i["ratingKey"])
+            if p and str(p["res"]) == "1080" and p["duration"] > 20 * 60000:
+                pool["srcs"].append((i["ratingKey"], p))
+            if len(pool["srcs"]) == 2:
+                break
 
     def t_transcode_one(src):
         return lambda s: t_transcode(s, src)
@@ -310,9 +333,12 @@ if TRANSCODE:
         record("transcode", s, [res])
         time.sleep(5)
 
-    for n, src in enumerate(srcs):
-        for s in (SERVERS if n % 2 == 0 else SERVERS[::-1]):
-            t_transcode_one(src)(s)
+    for n in range(2):
+        order = SERVERS if n % 2 == 0 else SERVERS[::-1]
+        for s in order:
+            srcs = POOLS[s["pool"]]["srcs"]
+            if n < len(srcs):
+                t_transcode_one(srcs[n])(s)
 
 # ---- Server facts ----------------------------------------------------------------------------------------
 for s in SERVERS:
@@ -341,13 +367,14 @@ def stats(v):
 
 
 names = [s["name"] for s in SERVERS]
-print(f"\n{'test':32}" + "".join(f"{n:>26}" for n in names) + "   (median / p90; lower is better)")
+W = 20
+print(f"\n{'test':28}" + "".join(f"{n:>{W}}" for n in names) + "   (median / p90; lower is better)")
 keys = sorted({k for r in RESULTS.values() for k in r if k.endswith("_ms")})
 for k in keys:
-    row = f"{k:32}"
+    row = f"{k[:-3]:28}"
     for n in names:
         st = stats(RESULTS[n].get(k, []))
-        row += f"{(str(st['median']) + ' / ' + str(st['p90'])) if st else '-':>26}"
+        row += f"{(str(round(st['median'])) + ' / ' + str(round(st['p90']))) if st else '-':>{W}}"
     print(row)
 for n in names:
     st = stats(RESULTS[n].get("download_mbit_s", []))
@@ -357,8 +384,33 @@ for n in names:
     for t in RESULTS[n].get("transcode", []):
         print(f"transcode {n}: {t}")
     print(f"facts {n}: {RESULTS[n].get('facts')}")
+# ---- Ranking: each category ranks the servers 1..N on its median; the overall order is the average rank ----------
+CATS = [  # (label, how to get one number per server, higher is better?)
+    ("Download speed", lambda r: stats(r.get("download_mbit_s", [])), True, "median"),
+    ("Download consistency (slowest sample)", lambda r: stats(r.get("download_mbit_s", [])), True, "min"),
+    ("Transcode speed", lambda r: stats([t["speed_x_realtime"] for t in r.get("transcode", []) if t.get("speed_x_realtime")]), True, "median"),
+    ("Transcode start", lambda r: stats([t["first_video_s"] for t in r.get("transcode", []) if t.get("first_video_s")]), False, "median"),
+    ("Home and Recommended", lambda r: stats(r.get("home_screen_ms", []) + r.get("recommended_tab_ms", [])), False, "median"),
+    ("Browsing the library", lambda r: stats(r.get("browse_first_page_ms", []) + r.get("browse_deep_page_ms", []) + r.get("browse_recently_added_ms", [])), False, "median"),
+    ("Film page", lambda r: stats(r.get("detail_page_first_open_ms", []) + r.get("detail_page_reopen_ms", [])), False, "median"),
+    ("New posters", lambda r: stats(r.get("poster_first_load_ms", [])), False, "median"),
+    ("Search", lambda r: stats(r.get("search_first_ms", []) + r.get("search_repeat_ms", [])), False, "median"),
+    ("First contact", lambda r: stats(r.get("ping_new_connection_ms", [])), False, "median"),
+    ("Download start", lambda r: stats(r.get("download_first_byte_ms", [])), False, "median"),
+]
+RANKS = {n: {} for n in names}
+print("\nranking (1 = best)")
+for label, fn, higher, field in CATS:
+    vals = {n: (fn(RESULTS[n]) or {}).get(field) for n in names}
+    have = sorted((n for n in names if vals[n] is not None), key=lambda n: vals[n], reverse=higher)
+    for i, n in enumerate(have):
+        RANKS[n][label] = i + 1
+    print(f"  {label:40}" + "  ".join(f"{n} {vals[n]}" for n in have))
+overall = sorted(names, key=lambda n: statistics.mean(RANKS[n].values()) if RANKS[n] else 99)
+for i, n in enumerate(overall):
+    print(f"  #{i + 1} {n}: average rank {statistics.mean(RANKS[n].values()):.2f} across {len(RANKS[n])} categories")
 if OUT:
     json.dump({"when": time.strftime("%Y-%m-%d %H:%M:%S"), "from": os.uname().nodename, "mb": MB,
-               "results": RESULTS, "stats": {n: {k: stats(v) for k, v in RESULTS[n].items() if k.endswith(("_ms", "_s"))} for n in names}},
+               "results": RESULTS, "ranks": RANKS, "overall": overall, "stats": {n: {k: stats(v) for k, v in RESULTS[n].items() if k.endswith(("_ms", "_s"))} for n in names}},
               open(OUT, "w"), indent=1)
     print("saved", OUT)
