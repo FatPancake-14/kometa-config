@@ -159,7 +159,7 @@ Two gotchas found along the way:
 
 ## More servers with the same rows: A+ and UDI
 
-A+ and UDI are two separate Plex servers reading the same storage, so their libraries are identical (`Movies`, `Movies-4K`, `Movies-4KDV`, `Movies-NotRated`, `Movies-Foreign`, `Movies-Spanish`, `Movies-Anime`, `TV`, `TV-4K`, `TV-Foreign`, `TV-Spanish`, `TV-Anime`). They get HV's rows and posters, but no overlays. Movies-Spanish has no score rows: only one or two of its films qualified for each.
+A+ and UDI are two separate Plex servers reading the same storage, so their libraries are identical (`Movies`, `Movies-4K`, `Movies-4KDV`, `Movies-NotRated`, `Movies-Foreign`, `Movies-Spanish`, `Movies-Anime`, `TV`, `TV-4K`, `TV-Foreign`, `TV-Spanish`, `TV-Anime`). They get HV's rows and posters, but no overlays. Movies-Spanish has no score rows: only one or two of its films qualified for each. Rows need at least 5 titles on these servers (`minimum_items: 5`), so a thin row in a small library is left out rather than shown with one or two posters.
 
 - **One config per server, shared collection files.** [`servers/APLUS/config.yml`](servers/APLUS/config.yml) and [`servers/UDI/config.yml`](servers/UDI/config.yml) say which library gets which rows (the same choices as the matching HV library). The collection files, posters and that night's UK chart files are copied from HV's folder before every run, so a change to HV's rows reaches all three servers the next night.
 - **Nightly run** (05:00, after HV): [`tools/run_server.sh`](tools/run_server.sh) `NAME` copies HV's files, runs `sync_scores.py` (scores and today's score-row picks; `--state NAME` gives each server its own pool sizes, since they share library names like `Movies`), runs Kometa, then `sort_hubs.py --hide-plex-rows`.

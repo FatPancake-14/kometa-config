@@ -112,7 +112,7 @@ settings:
   show_missing_episode_assets: false
   show_asset_not_needed: true
   sync_mode: append
-  minimum_items: 1
+  minimum_items: 5                    # a row with fewer titles looks broken: it isn't made (and is removed if it shrinks)
   default_collection_order: release
   delete_below_minimum: true
   delete_not_scheduled: true
