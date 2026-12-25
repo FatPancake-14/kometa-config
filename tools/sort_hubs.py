@@ -7,7 +7,8 @@ built-in rows, which keeps Continue Watching at the top. Run nightly after Komet
 
 --hide-plex-rows also takes Plex's own rows (Recently Added, Top Movies in (Genre), Seasonal Movies...) off the
 Recommended tab, Home and shared users' Home, in every library that has Kometa rows, so only the Kometa rows show
-(how HV is set up). Libraries without Kometa rows keep Plex's rows.
+(how HV is set up). Libraries without Kometa rows keep Plex's rows, and a library whose Kometa rows have all gone gets
+Plex's rows back, so its Recommended tab is never empty.
 
 usage: python3 sort_hubs.py /path/to/config.yml [--dry] [--hide-plex-rows] [Library ...]   (default: every library)
 """
@@ -45,6 +46,16 @@ for d in plex("/library/sections")["MediaContainer"]["Directory"]:
     custom = [h for h in hubs if h.get("identifier", "").startswith("custom.collection.")]
     builtin = [h for h in hubs if not h.get("identifier", "").startswith("custom.collection.")]
     if not custom:
+        # No Kometa rows left (e.g. every row fell below the minimum): with Plex's rows hidden the Recommended tab
+        # would be empty, so give it Plex's own rows back, as Plex sets them up (all on Recommended; Recently Added
+        # and Seasonal on Home too). Only when they're all hidden, so a library set up by hand is left alone.
+        if HIDE and builtin and not any(h.get("promotedToRecommended") or h.get("promotedToOwnHome")
+                                        or h.get("promotedToSharedHome") for h in builtin):
+            print(f"{d['title']}: no Kometa rows; {'would show' if DRY else 'showing'} Plex's own rows again")
+            for h in builtin if not DRY else []:
+                home = int(h["identifier"].endswith(".recentlyadded") or h["identifier"] == "movie.curated")
+                q = f"promotedToRecommended=1&promotedToOwnHome={home}&promotedToSharedHome={home}"
+                plex(f"/hubs/sections/{k}/manage/{urllib.parse.quote(h['identifier'])}?{q}", "PUT")
         continue
     if HIDE:
         showing = [h for h in builtin if h.get("promotedToRecommended") or h.get("promotedToOwnHome") or h.get("promotedToSharedHome")]
