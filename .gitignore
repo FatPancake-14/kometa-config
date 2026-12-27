@@ -14,3 +14,7 @@ __pycache__/
 # Collection posters (made from ThePosterDB artwork and service logos) and fonts stay on the server
 posters/
 tools/fonts/
+backups-local/
+
+# Tofa row sync state (collection IDs on the Tofa server)
+tools/state/
