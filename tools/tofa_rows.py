@@ -193,15 +193,21 @@ if home_ids:
     pp = must("GET", f"/api/v1/collections/{home_ids[0]}/placement/profiles").get("profiles", [])
     profiles = [p["profile_id"] for p in pp]
     print(f"profiles that get the Home rows: {', '.join(p['name'] for p in pp)}")
-for name, cid in state["collections"].items():
-    if name not in wanted:
-        continue
-    pins = profiles if cid in home_ids else []
-    if DRY:
-        continue
-    s, d = call("PUT", f"/api/v1/collections/{cid}/placement", {"pinned_profile_ids": pins, "show_in_library": True, "fold_mode": "library", "on_full": "skip"})
-    if s >= 300:
-        print(f"  placement failed for {name}: HTTP {s} {str(d)[:150]}")
+# Unpin everything first, then pin the Home rows one by one in HOME order: people who haven't arranged their
+# collection rows see pinned rows in the order they were pinned.
+if not DRY:
+    for name, cid in state["collections"].items():
+        if name not in wanted:
+            continue
+        s, d = call("PUT", f"/api/v1/collections/{cid}/placement", {"pinned_profile_ids": [], "show_in_library": True, "fold_mode": "library"})
+        if s >= 300:
+            print(f"  placement failed for {name}: HTTP {s} {str(d)[:150]}")
+    for cid in home_ids:
+        s, d = call("PUT", f"/api/v1/collections/{cid}/placement", {"pinned_profile_ids": profiles, "show_in_library": True,
+                                                                     "fold_mode": "library", "on_full": "skip"})
+        if s >= 300:
+            print(f"  pin failed: HTTP {s} {str(d)[:150]}")
+        time.sleep(1)  # keep pin times distinct, so the order is unambiguous
 
 # ---- Home order: Continue Watching first, then the HOME rows in order (yours and members' default) -------------
 if not DRY and home_ids:
